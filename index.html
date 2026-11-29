@@ -185,7 +185,7 @@
 
   /* ---------- Drawing ---------- */
   .tile canvas.board { width: 100%; height: 100%; object-fit: contain; display: block; background: var(--tile);
-                       touch-action: none; cursor: crosshair; }
+                       touch-action: none; cursor: crosshair; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   #drawBar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center;
              background: var(--panel); border: 1px solid var(--line); border-radius: 22px; padding: 6px 10px;
              box-shadow: 0 10px 30px rgba(110, 80, 190, .18); max-width: 100%; }
@@ -205,7 +205,7 @@
 
   /* ---------- Shared whiteboard ---------- */
   .tile.board { background: #ece6f8; cursor: default; container-type: inline-size; }
-  .tile canvas.wb { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: crosshair; }
+  .tile canvas.wb { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: crosshair; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   .tile.board .name { background: rgba(132, 99, 216, .9); }
   .wbTools { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px;
              align-items: center; flex-wrap: wrap; justify-content: center; width: max-content;
@@ -442,7 +442,7 @@
     <button class="textBtn hidden" id="newInstead">Start a new meeting instead</button>
   </div>
   <button class="install hidden" id="installBtn">📲 Install as an app</button>
-  <div class="copyright">© 2026 Anmol Pandey<span class="more hidden"> &amp; Shubhi Pandey </span>. All rights reserved.<button class="know">Know more</button></div>
+  <div class="copyright">© 2026 Anmol Pandey<span class="more hidden"> &amp; Shubhi Pandey</span>. All rights reserved.<button class="know">Know more</button></div>
 </div>
 
 <!-- ================= Call screen ================= -->
@@ -579,7 +579,7 @@
         <span class="lbl">Leave</span>
       </button>
     </div>
-    <div class="copyright">© 2026 Anmol Pandey<span class="more hidden"> &amp; Shubhi Pandey</span><button class="know">Know more</button></div>
+    <div class="copyright">© 2026 Anmol Pandey<span class="more hidden"> &amp; Shubhi Pandey </span><button class="know">Know more</button></div>
   </div>
 </div>
 <div id="knocks"></div>
@@ -1669,7 +1669,7 @@ function enterCallUI() {
   tile.querySelector("video").muted = true;
   updateLocalTile(true);
   if (placeholderCam) $("cam").classList.add("hidden");
-  if (!navigator.mediaDevices.getDisplayMedia || audioCall) $("share").classList.add("hidden");
+  if (audioCall) $("share").classList.add("hidden");
   if (!HTMLCanvasElement.prototype.captureStream || audioCall) $("draw").classList.add("hidden");
   $("audioPill").classList.toggle("hidden", !audioCall);
   if (!canRecord()) $("recBtn").classList.add("hidden");
@@ -1785,6 +1785,47 @@ async function flipCamera() {
 }
 $("flip").onclick = flipCamera;
 
+// iPhones (and some Android phones) stop the camera or microphone when you switch apps or lock the
+// screen, and don't always give them back. When the page is visible again, reopen anything that died,
+// so the others don't keep seeing a frozen picture or hear silence.
+let recovering = false, camMutedChecks = 0;
+async function recoverMedia() {
+  if (recovering || flipping || !inCall || left || document.hidden || !localStream) return;
+  const vt = localStream.getVideoTracks()[0], at = localStream.getAudioTracks()[0];
+  camMutedChecks = vt && vt.muted && vt.enabled ? camMutedChecks + 1 : 0;
+  const videoDead = !placeholderCam && vt && (vt.readyState === "ended" || camMutedChecks >= 3);
+  const audioDead = at && at.readyState === "ended";
+  if (!videoDead && !audioDead) return;
+  recovering = true;
+  try {
+    if (videoDead) {
+      const st = vt.getSettings ? vt.getSettings() : {};
+      const want = { ...VIDEO, ...(st.facingMode ? { facingMode: st.facingMode } : st.deviceId ? { deviceId: st.deviceId } : { facingMode: "user" }) };
+      try {
+        const fresh = (await navigator.mediaDevices.getUserMedia({ video: want })).getVideoTracks()[0];
+        fresh.enabled = vt.enabled;
+        try { vt.stop(); } catch (e) {}
+        localStream.removeTrack(vt); localStream.addTrack(fresh);
+        camMutedChecks = 0;
+        if (draw.pipe) drawSources(); else if (!screenStream) await swapOutgoing("video", fresh);
+        if (gest.on) feedCam();
+        updateLocalTile(true);
+      } catch (e) { console.warn("Couldn't reopen the camera", e); }
+    }
+    if (audioDead) {
+      try {
+        const fresh = (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })).getAudioTracks()[0];
+        fresh.enabled = at.enabled;
+        localStream.removeTrack(at); localStream.addTrack(fresh);
+        if (!mixedTrack) await swapOutgoing("audio", fresh);
+      } catch (e) { console.warn("Couldn't reopen the microphone", e); }
+    }
+    sendState();
+  } finally { recovering = false; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(recoverMedia, 400); });
+setInterval(recoverMedia, 3000);
+
 /* ---------------- screen sharing (with sound) ---------------- */
 async function stopSharing() {
   if (!screenStream) return;
@@ -1802,6 +1843,10 @@ async function stopSharing() {
 }
 $("share").onclick = async () => {
   if (screenStream) { stopSharing(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    toast("Screen sharing isn't supported by phone browsers (iPhone/Android). Use a laptop or desktop to share your screen.");
+    return;
+  }
   let s;
   try { s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }); }
   catch (e) { return; }                               // user cancelled
@@ -1832,6 +1877,7 @@ $("share").onclick = async () => {
 // Everyone sees the drawing because, while drawing, I send a canvas (my picture + the drawing)
 // instead of my plain camera. Hand tracking uses MediaPipe and only loads if someone turns it on.
 const MP = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3";
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 const INK_COLORS = ["#ff4d6d", "#ffd23f", "#3ddc97", "#4cc9f0", "#a07cf0", "#ffffff"];
 const PEN_SIZES = [[4, "Thin"], [8, "Medium"], [16, "Thick"]];    // pixels on a 1280-wide picture
@@ -1843,6 +1889,7 @@ const draw = {
   canvas: null, g: null,                 // what everyone sees: picture + drawing + hand pointer
   ink: null, ig: null,                   // only the drawing, kept apart so it's cheap to redraw
   track: null, stopTick: null, last: 0,
+  capW: 1280, cost: 0, capAt: 0,         // picture width; it drops on a device that can't keep up (see tick)
   camVideo: null, scrVideo: null,        // hidden players that feed the canvas
   source: null,                          // "cam" or "screen"
   strokes: [], penStroke: null, pointerId: null,
@@ -1874,6 +1921,9 @@ function setupDrawing() {
   draw.camVideo = player(); draw.scrVideo = player();
   document.body.appendChild(box);
 
+  // iOS Safari can still scroll/zoom the page under a finger; stop that while drawing.
+  c.addEventListener("touchstart", e => { if (draw.on) e.preventDefault(); }, { passive: false });
+  c.addEventListener("touchmove", e => { if (draw.on) e.preventDefault(); }, { passive: false });
   // Mouse, pen or finger on the screen: draw on my tile.
   c.addEventListener("pointerdown", e => {
     if (!draw.on || draw.pointerId !== null || e.button > 0) return;
@@ -1977,7 +2027,7 @@ function drawFrame() {
   const v = sharing ? draw.scrVideo : draw.camVideo;
   const live = (sharing || camOn()) && v.readyState >= 2 && v.videoWidth > 0;
   if (live) {                            // match the canvas to the picture (capped so phones keep up)
-    const s = Math.min(1, (sharing ? 1920 : 1280) / v.videoWidth);
+    const s = Math.min(1, (sharing ? 1920 : draw.capW) / v.videoWidth);
     const w = Math.round(v.videoWidth * s), h = Math.round(v.videoHeight * s);
     if (c.width !== w || c.height !== h) resizeBoard(w, h);
   }
@@ -2042,14 +2092,68 @@ function startTicker(fn, ms = 33) {
     return () => clearInterval(t);
   }
 }
+// Hand, face and background tracking are heavy. Each runs only as often as this device can afford:
+// after a step that took t ms, the next waits about 2.5 × t. A slow phone gets fewer tracking updates
+// instead of a frozen video and buttons that stop responding.
+const PACE = { hand: { min: IS_IOS ? 50 : 33, kind: "hand" }, face: { min: 50, kind: "face" }, seg: { min: 33 }, gest: { min: 80 } };
+// Some phones' graphics drivers make "GPU" tracking slower than the CPU. If tracking is slow,
+// build a CPU copy once, time it on the current frame, and keep whichever is faster.
+async function tryCPU(kind) {
+  const v = draw.camVideo, hand = kind === "hand", wasCPU = hand && handOnCPU;
+  if (!v || v.readyState < 2 || !v.videoWidth) { PACE[kind].tried = false; return; }
+  try {
+    const { vision, files } = await loadVision();
+    if (hand ? handOnCPU : face.onCPU) return;
+    const cpu = hand ? await vision.HandLandmarker.createFromOptions(files, handOpts("CPU"))
+                     : await vision.FaceLandmarker.createFromOptions(files, faceOpts("CPU"));
+    if (hand) handOnCPU = true;                     // so the test uses the small frame, as it would for real
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const ts = hand ? (handTs = Math.max(performance.now(), handTs + 1)) : (face.ts = Math.max(performance.now(), face.ts + 1));
+      const t0 = performance.now();
+      cpu.detectForVideo(hand ? handInput(v) : v, ts);
+      best = Math.min(best, performance.now() - t0);
+    }
+    const old = hand ? handTracker : face.tracker;
+    if (old && best < PACE[kind].cost * 0.7) {
+      if (hand) handTracker = cpu; else { face.tracker = cpu; face.onCPU = true; }
+      PACE[kind].cost = best;
+      try { old.close(); } catch (e) {}
+      console.info(kind + " tracking: the CPU is faster here (" + Math.round(best) + " ms), switched");
+    } else {
+      if (hand) handOnCPU = false;
+      try { cpu.close(); } catch (e) {}
+    }
+  } catch (e) { console.warn("CPU tracking test failed", e); if (hand) handOnCPU = wasCPU; }
+}
+function paced(p, now, fn) {
+  if (now - (p.at || 0) < (p.gap || p.min)) return;
+  p.at = now;
+  const t0 = performance.now();
+  fn();
+  const t = performance.now() - t0;
+  if ((p.n = (p.n || 0) + 1) <= 2) return;           // the first runs include warming up; don't judge by them
+  p.cost = p.cost ? p.cost * 0.7 + t * 0.3 : t;
+  p.gap = Math.max(p.min, Math.min(1000, p.cost * 2.5));
+  if (p.kind && !p.tried && p.n > 4 && p.cost > 50) { p.tried = true; tryCPU(p.kind); }
+}
 function tick() {
   const now = performance.now();
-  if (now - draw.last < 22) return;      // skip ticks that piled up while the page was busy
+  // Skip ticks that piled up while the page was busy, and always leave the page a little breathing room.
+  if (now - draw.last < 22 || now - (draw.lastEnd || 0) < 8) return;
   draw.last = now;
-  if (draw.hand) trackHand(now);
-  if (face.filter) trackFace(now);
-  if (bg.mode) segmentStep(now);
+  if (draw.hand) paced(PACE.hand, now, () => trackHand(now));
+  if (face.filter) paced(PACE.face, now, () => trackFace(now));
+  if (bg.mode) paced(PACE.seg, now, () => segmentStep(now));
   drawFrame();
+  draw.lastEnd = performance.now();
+  // Too slow for a smooth picture? Send a smaller one (1280 → 960 → 640 wide); go back up once it's easy again.
+  const t = draw.lastEnd - now;
+  draw.cost = draw.cost ? draw.cost * 0.9 + t * 0.1 : t;
+  if (now - draw.capAt > 3000) {
+    const next = draw.cost > 16 ? { 1280: 960, 960: 640 }[draw.capW] : draw.cost < 6 ? { 640: 960, 960: 1280 }[draw.capW] : 0;
+    if (next) { draw.capW = next; draw.capAt = now; }
+  }
 }
 
 // The effects canvas runs while I'm drawing or using a background or face filter, and is what everyone receives.
@@ -2058,6 +2162,7 @@ function pipeStart() {
   setupDrawing();
   draw.pipe = true;
   draw.source = null;
+  draw.cost = 0; draw.capAt = performance.now();      // judge this device's speed afresh
   drawSources();
   drawFrame();
   draw.track = draw.canvas.captureStream(30).getVideoTracks()[0];
@@ -2122,24 +2227,37 @@ function loadVision() {
   return visionLib;
 }
 let handTs = 0;                          // MediaPipe needs ever-increasing timestamps
+let handIn = null, handOnCPU = false;    // on the CPU (always on iPhone), a small copy of the frame is much quicker to track
+function handInput(v) {
+  if (!handOnCPU || !v.videoWidth) return v;
+  if (!handIn) handIn = document.createElement("canvas");
+  const w = 320, h = Math.round(320 * v.videoHeight / v.videoWidth);
+  if (handIn.width !== w || handIn.height !== h) { handIn.width = w; handIn.height = h; }
+  handIn.getContext("2d").drawImage(v, 0, 0, w, h);
+  return handIn;
+}
 function detectHand(v) {
   const ts = Math.max(performance.now(), handTs + 1);
   handTs = ts;
-  try { const r = handTracker.detectForVideo(v, ts); return (r && r.landmarks && r.landmarks[0]) || null; }
+  try { const r = handTracker.detectForVideo(handInput(v), ts); return (r && r.landmarks && r.landmarks[0]) || null; }
   catch (e) { console.warn(e); return null; }
 }
+// Each tracker gets its own ordinary <canvas> for its graphics work. Left to itself MediaPipe uses an
+// OffscreenCanvas, and in Safari builds that can't do WebGL there, tracking fails on the first frame.
+const handOpts = delegate => ({
+  baseOptions: { modelAssetPath: HAND_MODEL, delegate }, canvas: document.createElement("canvas"),
+  runningMode: "VIDEO", numHands: 1,
+  minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.6, minTrackingConfidence: 0.5,
+});
 async function loadHandTracker() {
   if (handTracker) return handTracker;
   const { vision, files } = await loadVision();
-  const opts = delegate => ({
-    baseOptions: { modelAssetPath: HAND_MODEL, delegate },
-    runningMode: "VIDEO", numHands: 1,
-    minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.6, minTrackingConfidence: 0.5,
-  });
-  try { handTracker = await vision.HandLandmarker.createFromOptions(files, opts("GPU")); }
+  const opts = handOpts;
+  const first = IS_IOS ? "CPU" : "GPU", second = IS_IOS ? "GPU" : "CPU";   // WebGL tracking is unreliable on iPhone
+  try { handTracker = await vision.HandLandmarker.createFromOptions(files, opts(first)); handOnCPU = first === "CPU"; }
   catch (e) {
-    console.warn("Hand tracking on the GPU failed, using the CPU", e);
-    handTracker = await vision.HandLandmarker.createFromOptions(files, opts("CPU"));
+    console.warn("Hand tracking on the " + first + " failed, using the " + second, e);
+    handTracker = await vision.HandLandmarker.createFromOptions(files, opts(second)); handOnCPU = second === "CPU";
   }
   return handTracker;
 }
@@ -2191,7 +2309,7 @@ function trackHand(now) {
   let lm = null;
   if (handTracker && camOn() && v.readyState >= 2 && v.videoWidth > 0) lm = detectHand(v);
   if (!lm) {                                       // no hand: end the line if it stays gone
-    if (now - hs.seen > 250) {
+    if (now - hs.seen > Math.max(250, 3 * (PACE.hand.gap || 0))) {
       hs.stroke = null; hs.mode = "none"; hs.cand = null; hs.candN = 0; hs.p = null; hs.palmAt = 0;
       draw.cursor = null;
     }
@@ -2352,6 +2470,7 @@ function ensureBoard() {
   };
   wbShowTools();
 
+  c.addEventListener("touchmove", e => e.preventDefault(), { passive: false });   // iOS: no page scroll while drawing
   c.addEventListener("pointerdown", e => {
     if (wb.pointerId !== null || e.button > 0 || !myId) return;
     e.preventDefault();
@@ -3061,8 +3180,15 @@ function showGestUI() {
 $("gestBtn").onclick = () => gest.on ? stopGestures() : startGestures();
 function gestureStep() {
   const now = performance.now();
-  if (now - gest.last < 60) return;                     // skip ticks that piled up
+  if (now - gest.last < 60 || now - (PACE.gest.at || 0) < (PACE.gest.gap || 0)) return;   // piled-up ticks; slow devices
   gest.last = now;
+  PACE.gest.at = now;
+  const t0 = performance.now();
+  try { gestureRead(now); }
+  finally { const t = performance.now() - t0; PACE.gest.cost = PACE.gest.cost ? PACE.gest.cost * 0.8 + t * 0.2 : t;
+            PACE.gest.gap = Math.max(PACE.gest.min, Math.min(1000, PACE.gest.cost * 2.5)); }
+}
+function gestureRead(now) {
   const v = draw.camVideo;
   // While hand drawing is on, the hand is for drawing, not reactions.
   if (draw.hand || !handTracker || !camOn() || !v || v.readyState < 2 || !v.videoWidth) { gest.cand = null; return; }
@@ -3084,19 +3210,21 @@ const FACE_MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmar
 const FILTERS = [["", "🚫", "None"], ["glasses", "😎", "Sunglasses"], ["party", "🥳", "Party hat"],
                  ["crown", "👑", "Crown"], ["stache", "🥸", "Moustache"], ["cat", "🐱", "Cat ears"],
                  ["clown", "🤡", "Clown nose"], ["hearts", "😍", "Heart eyes"]];
-const face = { filter: null, loading: false, tracker: null, pose: null, seen: 0, ts: 0, n: 0 };
+const face = { filter: null, loading: false, tracker: null, pose: null, seen: 0, ts: 0, n: 0, onCPU: false };
+const faceOpts = delegate => ({
+  baseOptions: { modelAssetPath: FACE_MODEL, delegate }, canvas: document.createElement("canvas"),
+  runningMode: "VIDEO", numFaces: 1,
+  minFaceDetectionConfidence: 0.5, minFacePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+});
 async function loadFaceTracker() {
   if (face.tracker) return face.tracker;
   const { vision, files } = await loadVision();
-  const opts = delegate => ({
-    baseOptions: { modelAssetPath: FACE_MODEL, delegate },
-    runningMode: "VIDEO", numFaces: 1,
-    minFaceDetectionConfidence: 0.5, minFacePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-  });
+  const opts = faceOpts;
   try { face.tracker = await vision.FaceLandmarker.createFromOptions(files, opts("GPU")); }
   catch (e) {
     console.warn("Face tracking on the GPU failed, using the CPU", e);
     face.tracker = await vision.FaceLandmarker.createFromOptions(files, opts("CPU"));
+    face.onCPU = true;
   }
   return face.tracker;
 }
@@ -3170,7 +3298,7 @@ async function loadSegmenter() {
   for (const url of SEG_MODELS) for (const delegate of ["CPU", "GPU"]) {    // a small input runs fastest on the CPU
     try {
       bg.seg = await vision.ImageSegmenter.createFromOptions(files, {
-        baseOptions: { modelAssetPath: url, delegate }, runningMode: "VIDEO",
+        baseOptions: { modelAssetPath: url, delegate }, runningMode: "VIDEO", canvas: document.createElement("canvas"),
         outputCategoryMask: false, outputConfidenceMasks: true,
       });
       return bg.seg;
@@ -3183,7 +3311,6 @@ async function loadSegmenter() {
 function segmentStep(now) {
   const v = draw.camVideo;
   if (!bg.seg || screenStream || !camOn() || v.readyState < 2 || !v.videoWidth) return;
-  if (bg.cost > 22 && ++bg.n % 2) return;                     // a slow phone: every other frame is enough
   const t0 = performance.now();
   if (!bg.small) { [bg.small, bg.sg] = canvas2d(256, 144); [bg.mask, bg.mg] = canvas2d(256, 144); }
   const sw = 256, sh = Math.max(16, Math.round(256 * v.videoHeight / v.videoWidth));
@@ -3386,7 +3513,7 @@ showFilterUI();
 // A few key points of the face (0–1 of the camera picture), smoothed so the filter doesn't jitter.
 function trackFace(now) {
   const v = draw.camVideo;
-  if (++face.n % 2 || !face.tracker || screenStream || !camOn() || v.readyState < 2 || !v.videoWidth) return;   // every other frame is plenty
+  if (!face.tracker || screenStream || !camOn() || v.readyState < 2 || !v.videoWidth) return;
   const ts = Math.max(now, face.ts + 1);
   face.ts = ts;
   let lm = null;
